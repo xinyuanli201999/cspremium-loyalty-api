@@ -13,7 +13,7 @@ import type { AddPointsInput, RedeemPointsInput } from "../validators";
 import { recordAudit } from "./auditService";
 
 export async function addPoints(
-  input: AddPointsInput,
+  input: AddPointsInput & { date?: string }, // Add date to the input type
   actor: string
 ): Promise<{ customer: CustomerDTO; transaction: PointTransactionDTO }> {
   const client = await pool.connect();
@@ -48,10 +48,13 @@ export async function addPoints(
       [newBalance, newEarned, newTier, customer.id]
     );
 
+    // Use the provided date or default to current timestamp
+    const transactionDate = input.date ? new Date(input.date) : new Date();
+
     const txnResult = await client.query<PointTransactionRow>(
       `INSERT INTO point_transactions
-        (customer_id, type, points, balance_after, reason, reference, purchase_amount, notes, created_by)
-       VALUES ($1, 'earn', $2, $3, $4, $5, $6, $7, $8)
+        (customer_id, type, points, balance_after, reason, reference, purchase_amount, notes, created_by, created_at)
+       VALUES ($1, 'earn', $2, $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
       [
         customer.id,
@@ -62,6 +65,7 @@ export async function addPoints(
         input.purchaseAmount ?? null,
         input.notes?.trim() || null,
         actor,
+        transactionDate, // Add the date here
       ]
     );
 
