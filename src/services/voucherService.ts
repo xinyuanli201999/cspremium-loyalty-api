@@ -80,13 +80,14 @@ export function issueVoucher(customerId: string, voucherId: string, exchange: bo
 
 export async function quoteVoucher(customerId: string, code: string, grossAmount: number, client?: PoolClient) {
   const { rows } = await (client ?? pool).query(
-    `SELECT v.amount FROM customer_vouchers c JOIN vouchers v ON v.id=c.voucher_id
+    `SELECT v.amount, c.used_at FROM customer_vouchers c JOIN vouchers v ON v.id=c.voucher_id
      JOIN customers u ON u.id=c.customer_id
-     WHERE c.customer_id=$1 AND c.code=$2 AND c.used_at IS NULL
-       AND c.expires_at > clock_timestamp() AND u.status='active'
+     WHERE c.customer_id=$1 AND c.code=$2 AND u.status='active'
+       AND (c.used_at IS NOT NULL OR c.expires_at > clock_timestamp())
      ${client ? "FOR UPDATE OF c" : ""}`, [customerId, code]
   );
   if (!rows.length) throw new ConflictError("Voucher unavailable for this customer");
+  if (rows[0].used_at) throw new ConflictError("Voucher already used");
   const cents = Math.round(grossAmount * 100);
   const discount = Math.min(cents, Math.round(Number(rows[0].amount) * 100));
   const net = cents - discount;

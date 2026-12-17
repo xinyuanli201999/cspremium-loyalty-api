@@ -56,11 +56,17 @@ test("gift, single-use checkout and points exchange", async t => {
   const result = (await attempts.find(r => r.ok).json()).data;
   assert.equal(result.transaction.purchaseAmount, 5);
   assert.equal(result.customer.totalPoints, 5);
+  for (const path of ["vouchers/validate", "points/add"]) {
+    const retry = await api(path, sale);
+    assert.equal(retry.status, 409);
+    assert.equal((await retry.json()).error.message, "Voucher already used");
+  }
   const exchanged = await data("vouchers/exchange", issue);
   const free = await data("points/add", { customerId, voucherCode: exchanged.code, purchaseAmount: 8 });
   assert.equal(free.transaction.points, 0);
   assert.equal(free.customer.totalPoints, 0);
   assert.equal(free.customer.totalRedeemed, 5);
+  assert.equal((await api("points/add", { ...sale, voucherCode: exchanged.code })).status, 409);
   const expired = await data("vouchers/issue", issue);
   await pool.query("UPDATE customer_vouchers SET expires_at=now() WHERE code=$1", [expired.code]);
   assert.equal((await api("points/add", { ...sale, voucherCode: expired.code })).status, 409);
