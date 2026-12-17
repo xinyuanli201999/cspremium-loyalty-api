@@ -315,3 +315,34 @@ new writes there anymore.
   first admin against an empty database. Once you've seeded or created your first admin,
   disable or remove this route; ongoing admin creation should go through `POST /admins`
   (requires an existing admin's token) instead.
+
+## Fixed-dollar vouchers
+
+Run `npm run migrate` before deploying the API. For integration tests, set
+`DATABASE_URL` to a migrated development/test database and run `npm test`.
+The tests create temporary customers, transactions and vouchers and clean them up.
+
+All routes below require an admin session. Responses use the existing `data` envelope.
+
+1. Create a template with `POST /api/vouchers` and
+   `{"name":"Welcome","amount":10,"validityDays":30,"pointsCost":1000}`.
+   Validity defaults to 30 days from issuance. Omit pointsCost for gift-only vouchers.
+   List templates with `GET /api/vouchers`.
+2. Send `{"customerId":"<uuid>","voucherId":"<template uuid>"}` to
+   `POST /api/vouchers/issue` for a free gift or `POST /api/vouchers/exchange`
+   to spend the configured points. Both return the individual voucher's code.
+3. Get codes and usage history with `GET /api/customers/:id/vouchers`.
+   The public membership card shows voucher summaries without codes.
+4. Preview with `POST /api/vouchers/validate`, then confirm once with
+   `POST /api/points/add` using the same request body for each.
+
+```json
+{"customerId":"<uuid>","voucherCode":"<issued code>","purchaseAmount":15}
+```
+
+Send the gross price in dollars with at most two decimal places. Omit points.
+The server rechecks ownership, availability and expiry at checkout. A $10
+voucher on $15 records $5 paid and earns 5 points. Only whole dollars paid
+earn points. A voucher can cover the full purchase, with no change or remaining
+credit. The response includes a voucher breakdown alongside the customer and
+transaction. Existing manual point awards without a voucher are unchanged.

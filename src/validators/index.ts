@@ -28,7 +28,17 @@ export const listCustomersQuerySchema = z.object({
   sortDir: z.enum(["asc", "desc"]).optional().default("desc"),
 });
 
-export const addPointsSchema = z.object({
+export const dollarAmount = z.number().positive().max(999999999.99)
+  .refine(value => Number(value.toFixed(2)) === value, "Use whole cents");
+
+export const voucherPurchaseSchema = z.object({
+  customerId: z.string().uuid(),
+  voucherCode: z.string().uuid(),
+  purchaseAmount: dollarAmount,
+});
+
+const manualPointsSchema = z.object({
+  voucherCode: z.never().optional(),
   customerId: z.string().uuid("Select a valid customer"),
   points: z.coerce.number().int().positive("Points must be a positive whole number"),
   reason: z.string().trim().min(2, "Reason is required"),
@@ -37,6 +47,16 @@ export const addPointsSchema = z.object({
   notes: z.string().trim().optional(),
   date: z.string().trim().optional(),
 });
+
+export const addPointsSchema = z.union([
+  manualPointsSchema,
+  voucherPurchaseSchema.extend({
+    reason: z.string().trim().min(2).default("Voucher purchase"),
+    reference: z.string().trim().optional(),
+    notes: z.string().trim().optional(),
+    points: z.never().optional(),
+  }),
+]);
 
 export const redeemPointsSchema = z.object({
   customerId: z.string().uuid("Select a valid customer"),

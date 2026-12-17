@@ -1,3 +1,4 @@
+import voucherRoutes from "./voucherRoutes";
 import { Router } from "express";
 import authRoutes from "./authRoutes";
 import customerRoutes from "./customerRoutes";
@@ -14,6 +15,7 @@ router.use("/auth", authRoutes);
 router.use("/customer", customerRoutes);
 router.use("/customers", customerRoutes); // alias, plural form used by dashboard/admin UI
 router.use("/points", pointsRoutes);
+router.use("/vouchers", voucherRoutes);
 router.use("/transactions", transactionRoutes);
 router.use("/rewards", rewardRoutes);
 router.use("/dashboard", dashboardRoutes);

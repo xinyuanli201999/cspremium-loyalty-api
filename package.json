@@ -10,7 +10,7 @@
     "migrate": "ts-node src/db/migrate.ts",
     "seed": "ts-node src/db/seed.ts",
     "recompute-tiers": "ts-node src/db/recompute-tiers.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node -r ts-node/register/transpile-only --test tests/vouchers.test.js"
   },
   "keywords": [],
   "author": "",

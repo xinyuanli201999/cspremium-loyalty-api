@@ -1,3 +1,5 @@
+import { wallet } from "../services/voucherService";
+import { getCustomerById } from "../services/customerService";
 import { Router } from "express";
 import * as customerController from "../controllers/customerController";
 import { requireAuth } from "../middleware/auth";
@@ -17,6 +19,10 @@ router.post("/search", validateBody(searchCustomerSchema), customerController.pu
 router.get("/card/:token", customerController.publicGetByToken);
 
 // Admin routes
+router.get("/:id/vouchers", requireAuth, async (req, res) => {
+  const customer = await getCustomerById(String(req.params.id));
+  res.json({ data: await wallet(customer.id) });
+});
 router.get("/", requireAuth, validateQuery(listCustomersQuerySchema), customerController.adminList);
 router.get(
   "/export/csv",
