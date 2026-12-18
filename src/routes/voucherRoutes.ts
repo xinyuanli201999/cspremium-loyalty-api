@@ -8,6 +8,7 @@ import * as service from "../services/voucherService";
 const router = Router();
 const template = z.object({
   name: z.string().trim().min(1).max(120),
+  createdBy: z.string().trim().min(1).max(120).optional(),
   amount: dollarAmount,
   validityDays: z.number().int().min(1).max(3650).default(30),
   pointsCost: z.number().int().positive().max(2147483647).optional(),

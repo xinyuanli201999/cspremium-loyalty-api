@@ -4,20 +4,24 @@ import { ConflictError, NotFoundError, ValidationError } from "../utils/errors";
 import { recordAudit } from "./auditService";
 import { generateReference } from "../utils/helpers";
 
-const fields = 'id, name, amount::float8, validity_days AS "validityDays", points_cost AS "pointsCost"';
+const fields = 'id, name, amount::float8, validity_days AS "validityDays", points_cost AS "pointsCost", created_by AS "createdBy"';
 
 export async function listVouchers() {
-  return (await pool.query(`SELECT ${fields} FROM vouchers ORDER BY name, id`)).rows;
+  return (await pool.query(`SELECT ${fields}, vouchers.issued_at IS NOT NULL AS "issued",
+    (c.used_at IS NOT NULL)::int AS "usedCount"
+    FROM vouchers
+    LEFT JOIN customer_vouchers c ON c.voucher_id = vouchers.id
+    ORDER BY name, id`)).rows;
 }
 
 export function createVoucher(input: {
-  name: string; amount: number; validityDays: number; pointsCost?: number;
+  name: string; amount: number; validityDays: number; pointsCost?: number; createdBy?: string;
 }, actor: string) {
   return withTransaction(async client => {
     const { rows } = await client.query(
-      `INSERT INTO vouchers(name, amount, validity_days, points_cost)
-       VALUES ($1,$2,$3,$4) RETURNING ${fields}`,
-      [input.name, input.amount, input.validityDays, input.pointsCost]
+      `INSERT INTO vouchers(name, amount, validity_days, points_cost, created_by)
+       VALUES ($1,$2,$3,$4,$5) RETURNING ${fields}`,
+      [input.name, input.amount, input.validityDays, input.pointsCost, input.createdBy ?? actor]
     );
     await recordAudit(actor, "Created voucher", rows[0].id, client);
     return rows[0];
@@ -47,8 +51,9 @@ export function issueVoucher(customerId: string, voucherId: string, exchange: bo
     if (!customer) throw new NotFoundError("Customer not found");
     if (customer.status !== "active") throw new ValidationError("Inactive customer");
 
-    const voucher = (await client.query("SELECT * FROM vouchers WHERE id=$1", [voucherId])).rows[0];
+    const voucher = (await client.query("SELECT * FROM vouchers WHERE id=$1 FOR UPDATE", [voucherId])).rows[0];
     if (!voucher) throw new NotFoundError("Voucher not found");
+    if (voucher.issued_at) throw new ConflictError("Voucher already issued");
 
     let exchangeId = null;
     if (exchange) {
@@ -72,6 +77,7 @@ export function issueVoucher(customerId: string, voucherId: string, exchange: bo
        RETURNING code, expires_at AS "expiresAt", exchange_id AS "exchangeId"`,
       [customerId, voucherId, exchangeId, voucher.validity_days]
     );
+    await client.query("UPDATE vouchers SET issued_at=now() WHERE id=$1", [voucherId]);
     await recordAudit(actor, exchange ? "Exchanged points for voucher" : "Gifted voucher",
       customerId + " · " + voucherId, client);
     return rows[0];

@@ -14,12 +14,12 @@ test("gift, single-use checkout and points exchange", async t => {
   const token = jwt.sign({ name: actor }, env.jwtSecret);
   const customerId = randomUUID();
   const other = randomUUID();
-  let voucherId;
+  const voucherIds = [];
   t.after(async () => {
     server.close();
     try {
       await pool.query("DELETE FROM customers WHERE id IN ($1,$2)", [customerId, other]);
-      await pool.query("DELETE FROM vouchers WHERE id=$1", [voucherId]);
+      await pool.query("DELETE FROM vouchers WHERE id=ANY($1::uuid[])", [voucherIds]);
       await pool.query("DELETE FROM audit_logs WHERE actor=$1", [actor]);
     } finally {
       await pool.end();
@@ -42,10 +42,22 @@ test("gift, single-use checkout and points exchange", async t => {
     return json.data;
   }
   assert.equal((await api("vouchers", undefined, false)).status, 401);
-  voucherId = (await data("vouchers", { name: "Welcome", amount: 10, pointsCost: 5 })).id;
+  async function createVoucher(createdBy) {
+    const { id, createdBy: creator } = await data("vouchers", { name: "Welcome", amount: 10, pointsCost: 5, createdBy });
+    voucherIds.push(id);
+    assert.equal(creator, createdBy?.trim() ?? actor);
+    return id;
+  }
+  const voucherId = await createVoucher("  Dara  ");
+  assert.equal((await data("vouchers")).find(v => v.id === voucherId).createdBy, "Dara");
+  const audit = await pool.query("SELECT actor FROM audit_logs WHERE target=$1 AND action='Created voucher'", [voucherId]);
+  assert.equal(audit.rows[0].actor, actor);
   const issue = { customerId, voucherId };
   assert.equal((await api("vouchers/exchange", issue)).status, 422);
   const gift = await data("vouchers/issue", issue);
+  assert.equal((await data("vouchers")).find(v => v.id === voucherId).issued, true);
+  assert.equal((await api("vouchers/issue", issue)).status, 409);
+  assert.equal((await api("vouchers/issue", { customerId: other, voucherId })).status, 409);
   const sale = { customerId, voucherCode: gift.code, purchaseAmount: 15 };
   assert.equal((await api("points/add", { ...sale, customerId: other })).status, 409);
   assert.equal((await api("points/add", { ...sale, points: 15 })).status, 422);
@@ -61,17 +73,22 @@ test("gift, single-use checkout and points exchange", async t => {
     assert.equal(retry.status, 409);
     assert.equal((await retry.json()).error.message, "Voucher already used");
   }
-  const exchanged = await data("vouchers/exchange", issue);
+  assert.equal((await api("vouchers/exchange", issue)).status, 409);
+  const exchanged = await data("vouchers/exchange", { customerId, voucherId: await createVoucher() });
   const free = await data("points/add", { customerId, voucherCode: exchanged.code, purchaseAmount: 8 });
   assert.equal(free.transaction.points, 0);
   assert.equal(free.customer.totalPoints, 0);
   assert.equal(free.customer.totalRedeemed, 5);
   assert.equal((await api("points/add", { ...sale, voucherCode: exchanged.code })).status, 409);
-  const expired = await data("vouchers/issue", issue);
+  const expired = await data("vouchers/issue", { customerId, voucherId: await createVoucher() });
   await pool.query("UPDATE customer_vouchers SET expires_at=now() WHERE code=$1", [expired.code]);
   assert.equal((await api("points/add", { ...sale, voucherCode: expired.code })).status, 409);
   const wallet = await data("customers/" + customerId + "/vouchers");
   assert.deepEqual(wallet.map(v => v.status).sort(), ["expired","used","used"]);
   const manual = await data("points/add", { customerId, points: 4, reason: "Bonus" });
   assert.equal(manual.customer.totalPoints, 4);
+  const lastId = await createVoucher();
+  const claims = await Promise.all([customerId, other].map(id =>
+    api("vouchers/issue", { customerId: id, voucherId: lastId })));
+  assert.deepEqual(claims.map(r => r.status).sort(), [201, 409]);
 });
