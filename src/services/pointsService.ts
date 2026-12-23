@@ -36,8 +36,8 @@ export async function addPoints(
       );
     }
 
-    const voucher = input.voucherCode !== undefined
-      ? await quoteVoucher(customer.id, input.voucherCode, input.purchaseAmount, client)
+    const voucher = input.voucherCodes !== undefined
+      ? await quoteVoucher(customer.id, input.voucherCodes, input.purchaseAmount, client)
       : undefined;
     const points = voucher?.points ?? input.points;
     if (points === undefined) throw new ValidationError("Missing points");
@@ -75,13 +75,13 @@ export async function addPoints(
       ]
     );
 
-    if (voucher) {
+    if (voucher && input.voucherCodes) {
       const consumed = await client.query(
         `UPDATE customer_vouchers SET used_at=clock_timestamp(), purchase_id=$1, gross_amount=$2
-         WHERE code=$3 AND customer_id=$4 AND used_at IS NULL AND expires_at > clock_timestamp()`,
-        [txnResult.rows[0].id, voucher.grossAmount, input.voucherCode, customer.id]
+         WHERE code=ANY($3::uuid[]) AND customer_id=$4 AND used_at IS NULL AND expires_at > clock_timestamp()`,
+        [txnResult.rows[0].id, voucher.grossAmount, input.voucherCodes, customer.id]
       );
-      if (!consumed.rowCount) throw new ValidationError("Voucher expired");
+      if (consumed.rowCount !== input.voucherCodes.length) throw new ValidationError("Voucher unavailable or expired");
     }
 
     await recordAudit(

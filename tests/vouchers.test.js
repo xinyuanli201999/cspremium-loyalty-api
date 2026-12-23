@@ -48,13 +48,22 @@ test("gift, single-use checkout and points exchange", async t => {
     assert.equal(creator, createdBy?.trim() ?? actor);
     return id;
   }
+  const dated = { name: "Dated", amount: 10, expiryDate: "2099-05-15" };
+  assert.equal((await api("vouchers", { ...dated, expiryDate: "2000-01-01" })).status, 422);
+  const fixed = await data("vouchers", dated);
+  voucherIds.push(fixed.id);
+  assert.equal(fixed.fixedExpiresAt, "2099-05-15T16:59:59.999Z");
+  const datedGift = await data("vouchers/issue", { customerId: other, voucherId: fixed.id });
+  assert.equal(datedGift.expiresAt, fixed.fixedExpiresAt);
   const voucherId = await createVoucher("  Dara  ");
   assert.equal((await data("vouchers")).find(v => v.id === voucherId).createdBy, "Dara");
   const audit = await pool.query("SELECT actor FROM audit_logs WHERE target=$1 AND action='Created voucher'", [voucherId]);
   assert.equal(audit.rows[0].actor, actor);
   const issue = { customerId, voucherId };
   assert.equal((await api("vouchers/exchange", issue)).status, 422);
+  assert.equal((await data("vouchers")).find(v => v.id === voucherId).customerName, null);
   const gift = await data("vouchers/issue", issue);
+  assert.equal((await data("vouchers")).find(v => v.id === voucherId).customerName, "Test");
   assert.equal((await data("vouchers")).find(v => v.id === voucherId).issued, true);
   assert.equal((await api("vouchers/issue", issue)).status, 409);
   assert.equal((await api("vouchers/issue", { customerId: other, voucherId })).status, 409);
@@ -87,6 +96,22 @@ test("gift, single-use checkout and points exchange", async t => {
   assert.deepEqual(wallet.map(v => v.status).sort(), ["expired","used","used"]);
   const manual = await data("points/add", { customerId, points: 4, reason: "Bonus" });
   assert.equal(manual.customer.totalPoints, 4);
+  const codes = [];
+  for (let i = 0; i < 2; i++) {
+    const issued = await data("vouchers/issue", { customerId, voucherId: await createVoucher() });
+    codes.push(issued.code);
+  }
+  const combined = { customerId, voucherCodes: codes, purchaseAmount: 25.75 };
+  assert.equal((await api("points/add", { ...combined, voucherCodes: [codes[0], codes[0]] })).status, 422);
+  assert.equal((await api("points/add", { ...combined, voucherCodes: [codes[0], expired.code] })).status, 409);
+  assert.deepEqual(await data("vouchers/validate", combined),
+    { grossAmount: 25.75, discount: 20, netAmount: 5.75, points: 5 });
+  const checkout = await data("points/add", combined);
+  assert.equal(checkout.customer.totalPoints, 9);
+  const redeemed = (await data("customers/" + customerId + "/vouchers")).filter(v => codes.includes(v.code));
+  assert.equal(redeemed.length, 2);
+  assert.ok(redeemed.every(v => v.status === "used" && v.purchaseId === checkout.transaction.id));
+  assert.equal((await api("points/add", combined)).status, 409);
   const lastId = await createVoucher();
   const claims = await Promise.all([customerId, other].map(id =>
     api("vouchers/issue", { customerId: id, voucherId: lastId })));

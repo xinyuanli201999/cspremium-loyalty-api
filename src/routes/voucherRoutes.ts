@@ -10,6 +10,7 @@ const template = z.object({
   name: z.string().trim().min(1).max(120),
   createdBy: z.string().trim().min(1).max(120).optional(),
   amount: dollarAmount,
+  expiryDate: z.iso.date().optional(),
   validityDays: z.number().int().min(1).max(3650).default(30),
   pointsCost: z.number().int().positive().max(2147483647).optional(),
 });
@@ -30,8 +31,8 @@ for (const action of ["issue", "exchange"]) {
   });
 }
 router.post("/validate", validateBody(voucherPurchaseSchema), async (req, res) => {
-  const { customerId, voucherCode, purchaseAmount } = req.body;
-  res.json({ data: await service.quoteVoucher(customerId, voucherCode, purchaseAmount) });
+  const { customerId, voucherCodes, purchaseAmount } = req.body;
+  res.json({ data: await service.quoteVoucher(customerId, voucherCodes, purchaseAmount) });
 });
 
 export default router;

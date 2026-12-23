@@ -236,6 +236,10 @@ export async function updateCustomer(
     params.push(input.name.trim());
     fields.push(`name = $${params.length}`);
   }
+  if (input.phone !== undefined) {
+    params.push(normalizePhone(input.phone));
+    fields.push(`phone = $${params.length}`);
+  }
   if (input.email !== undefined) {
     params.push(input.email || null);
     fields.push(`email = $${params.length}`);
@@ -257,7 +261,12 @@ export async function updateCustomer(
   const result = await pool.query<CustomerRow>(
     `UPDATE customers SET ${fields.join(", ")} WHERE id = $${params.length} RETURNING *`,
     params
-  );
+  ).catch((err) => {
+    if (err.code === "23505" && err.constraint === "customers_phone_key") {
+      throw new ConflictError("This phone number is already registered.");
+    }
+    throw err;
+  });
 
   await recordAudit(actor, "Updated customer", `${current.memberId} · ${current.name}`);
 

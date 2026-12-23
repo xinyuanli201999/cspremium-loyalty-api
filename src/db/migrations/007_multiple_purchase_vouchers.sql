@@ -1,0 +1,2 @@
+ALTER TABLE customer_vouchers DROP CONSTRAINT customer_vouchers_purchase_id_key;
+CREATE INDEX customer_vouchers_purchase_id_idx ON customer_vouchers(purchase_id);
