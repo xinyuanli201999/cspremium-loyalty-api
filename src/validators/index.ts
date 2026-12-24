@@ -13,6 +13,10 @@ export const searchCustomerSchema = z.object({
 });
 
 export const updateCustomerSchema = z.object({
+  phone: registerCustomerSchema.shape.phone.refine(
+    value => /^\+?[0-9()\s-]+$/.test(value) && value.replace(/\D/g, "").length >= 8,
+    "Enter a valid phone number with at least 8 digits."
+  ).optional(),
   name: z.string().trim().min(2).optional(),
   email: z.string().trim().email().optional().or(z.literal("")),
   status: z.enum(["active", "inactive"]).optional(),
@@ -28,7 +32,31 @@ export const listCustomersQuerySchema = z.object({
   sortDir: z.enum(["asc", "desc"]).optional().default("desc"),
 });
 
-export const addPointsSchema = z.object({
+export const dollarAmount = z.number().positive().max(999999999.99)
+  .refine(value => Number(value.toFixed(2)) === value, "Use whole cents");
+
+const purchase = z.object({
+  customerId: z.string().uuid(),
+  voucherCode: z.string().uuid().optional(),
+  voucherCodes: z.array(z.string().uuid()).nonempty().optional(),
+  purchaseAmount: dollarAmount,
+});
+
+function normalizePurchase<T extends z.infer<typeof purchase>>(value: T, ctx: z.RefinementCtx) {
+  const { voucherCode, voucherCodes, ...sale } = value;
+  const codes = (voucherCodes ?? (voucherCode ? [voucherCode] : [])).map(code => code.toLowerCase());
+  if (!codes.length || (voucherCode && voucherCodes) || new Set(codes).size !== codes.length) {
+    ctx.addIssue({ code: "custom", message: "Provide one or more distinct voucher codes" });
+    return z.NEVER;
+  }
+  return { ...sale, voucherCodes: codes };
+}
+
+export const voucherPurchaseSchema = purchase.transform(normalizePurchase);
+
+const manualPointsSchema = z.object({
+  voucherCodes: z.never().optional(),
+  voucherCode: z.never().optional(),
   customerId: z.string().uuid("Select a valid customer"),
   points: z.coerce.number().int().positive("Points must be a positive whole number"),
   reason: z.string().trim().min(2, "Reason is required"),
@@ -37,6 +65,16 @@ export const addPointsSchema = z.object({
   notes: z.string().trim().optional(),
   date: z.string().trim().optional(),
 });
+
+export const addPointsSchema = z.union([
+  manualPointsSchema,
+  purchase.extend({
+    reason: z.string().trim().min(2).default("Voucher purchase"),
+    reference: z.string().trim().optional(),
+    notes: z.string().trim().optional(),
+    points: z.never().optional(),
+  }).transform(normalizePurchase),
+]);
 
 export const redeemPointsSchema = z.object({
   customerId: z.string().uuid("Select a valid customer"),

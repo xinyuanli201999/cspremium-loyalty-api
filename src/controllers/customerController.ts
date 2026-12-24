@@ -1,3 +1,4 @@
+import { wallet } from "../services/voucherService";
 import type { Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import type { AuthedRequest } from "../middleware/auth";
@@ -32,7 +33,11 @@ export const publicSearch = asyncRoute(async (req: AuthedRequest, res: Response)
 export const publicGetByToken = asyncRoute(async (req: AuthedRequest, res: Response) => {
   const customer = await findCustomerByToken(paramStr(req.params.token));
   const transactions = await getTransactionsForCustomer(customer.id);
-  res.json({ data: { customer, transactions } });
+  // Public phone lookup can reveal the card token. Keep redemption codes admin-only.
+  const vouchers = (await wallet(customer.id)).map(({ name, amount, status, expiresAt }) => ({
+    name, amount, status, expiresAt,
+  }));
+  res.json({ data: { customer, transactions, vouchers } });
 });
 
 // Admin — requires auth

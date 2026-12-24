@@ -1,3 +1,4 @@
+import { quoteVoucher } from "./voucherService";
 import { pool } from "../config/db";
 import { ForbiddenError, NotFoundError, ValidationError } from "../utils/errors";
 import { generateReference, tierForPoints } from "../utils/helpers";
@@ -15,7 +16,7 @@ import { recordAudit } from "./auditService";
 export async function addPoints(
   input: AddPointsInput & { date?: string }, // Add date to the input type
   actor: string
-): Promise<{ customer: CustomerDTO; transaction: PointTransactionDTO }> {
+): Promise<{ customer: CustomerDTO; transaction: PointTransactionDTO; voucher?: Awaited<ReturnType<typeof quoteVoucher>> }> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -35,8 +36,13 @@ export async function addPoints(
       );
     }
 
-    const newBalance = customer.total_points + input.points;
-    const newEarned = customer.total_earned + input.points;
+    const voucher = input.voucherCodes !== undefined
+      ? await quoteVoucher(customer.id, input.voucherCodes, input.purchaseAmount, client)
+      : undefined;
+    const points = voucher?.points ?? input.points;
+    if (points === undefined) throw new ValidationError("Missing points");
+    const newBalance = customer.total_points + points;
+    const newEarned = customer.total_earned + points;
     const newTier = tierForPoints(newEarned);
     const reference = input.reference?.trim() || generateReference("INV");
 
@@ -58,20 +64,29 @@ export async function addPoints(
        RETURNING *`,
       [
         customer.id,
-        input.points,
+        points,
         newBalance,
         input.reason.trim(),
         reference,
-        input.purchaseAmount ?? null,
+        voucher?.netAmount ?? input.purchaseAmount ?? null,
         input.notes?.trim() || null,
         actor,
         transactionDate, // Add the date here
       ]
     );
 
+    if (voucher && input.voucherCodes) {
+      const consumed = await client.query(
+        `UPDATE customer_vouchers SET used_at=clock_timestamp(), purchase_id=$1, gross_amount=$2
+         WHERE code=ANY($3::uuid[]) AND customer_id=$4 AND used_at IS NULL AND expires_at > clock_timestamp()`,
+        [txnResult.rows[0].id, voucher.grossAmount, input.voucherCodes, customer.id]
+      );
+      if (consumed.rowCount !== input.voucherCodes.length) throw new ValidationError("Voucher unavailable or expired");
+    }
+
     await recordAudit(
       actor,
-      `Added ${input.points} points`,
+      `Added ${points} points` + (voucher ? ` with $${voucher.discount} voucher discount` : ""),
       `${customer.member_id} · ${customer.name}`,
       client
     );
@@ -79,6 +94,7 @@ export async function addPoints(
     await client.query("COMMIT");
 
     return {
+      voucher,
       customer: toCustomerDTO(updatedCustomer.rows[0]),
       transaction: toTransactionDTO(txnResult.rows[0]),
     };
