@@ -48,6 +48,32 @@ test("gift, single-use checkout and points exchange", async t => {
     assert.equal(creator, createdBy?.trim() ?? actor);
     return id;
   }
+  function remove(id, role = "admin") {
+    const access = jwt.sign({ name: actor, role }, env.jwtSecret);
+    return fetch(`http://127.0.0.1:${server.address().port}/api/vouchers/${id}`, {
+      method: "DELETE",
+      headers: { Authorization: "Bearer " + access }
+    });
+  }
+  function edit(id, role = "admin") {
+    const access = jwt.sign({ name: actor, role }, env.jwtSecret);
+    return fetch(`http://127.0.0.1:${server.address().port}/api/vouchers/${id}`, {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + access, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Edited", amount: 15, expiryDate: "2099-05-15" })
+    });
+  }
+  const disposable = await createVoucher();
+  assert.equal((await edit(disposable, "staff")).status, 403);
+  const edited = (await (await edit(disposable)).json()).data;
+  assert.equal(edited.name, "Edited");
+  assert.equal(edited.amount, 15);
+  assert.equal(edited.pointsCost, null);
+  assert.equal(edited.createdBy, actor);
+  assert.equal(edited.fixedExpiresAt, "2099-05-15T16:59:59.999Z");
+  assert.equal((await remove(disposable, "staff")).status, 403);
+  assert.equal((await remove(disposable)).status, 204);
+  assert.equal((await remove(disposable)).status, 404);
   const dated = { name: "Dated", amount: 10, expiryDate: "2099-05-15" };
   assert.equal((await api("vouchers", { ...dated, expiryDate: "2000-01-01" })).status, 422);
   const fixed = await data("vouchers", dated);
@@ -65,6 +91,8 @@ test("gift, single-use checkout and points exchange", async t => {
   const gift = await data("vouchers/issue", issue);
   assert.equal((await data("vouchers")).find(v => v.id === voucherId).customerName, "Test");
   assert.equal((await data("vouchers")).find(v => v.id === voucherId).issued, true);
+  assert.equal((await edit(voucherId)).status, 409);
+  assert.equal((await remove(voucherId)).status, 409);
   assert.equal((await api("vouchers/issue", issue)).status, 409);
   assert.equal((await api("vouchers/issue", { customerId: other, voucherId })).status, 409);
   const sale = { customerId, voucherCode: gift.code, purchaseAmount: 15 };
@@ -84,6 +112,18 @@ test("gift, single-use checkout and points exchange", async t => {
   }
   assert.equal((await api("vouchers/exchange", issue)).status, 409);
   const exchanged = await data("vouchers/exchange", { customerId, voucherId: await createVoucher() });
+  async function transfer(id, role = "admin", to = other) {
+    return fetch(`http://127.0.0.1:${server.address().port}/api/vouchers/reassign`, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + jwt.sign({ name: actor, role }, env.jwtSecret), "Content-Type": "application/json" },
+      body: JSON.stringify({ voucherId: id, fromCustomerId: customerId, customerId: to })
+    });
+  }
+  async function voucherFor(code) {
+    return (await pool.query("SELECT voucher_id FROM customer_vouchers WHERE code=$1", [code])).rows[0].voucher_id;
+  }
+  assert.equal((await transfer(await voucherFor(exchanged.code))).status, 409);
+  assert.equal((await transfer(voucherId)).status, 409);
   const free = await data("points/add", { customerId, voucherCode: exchanged.code, purchaseAmount: 8 });
   assert.equal(free.transaction.points, 0);
   assert.equal(free.customer.totalPoints, 0);
@@ -92,6 +132,22 @@ test("gift, single-use checkout and points exchange", async t => {
   const expired = await data("vouchers/issue", { customerId, voucherId: await createVoucher() });
   await pool.query("UPDATE customer_vouchers SET expires_at=now() WHERE code=$1", [expired.code]);
   assert.equal((await api("points/add", { ...sale, voucherCode: expired.code })).status, 409);
+  assert.equal((await transfer(await voucherFor(expired.code))).status, 409);
+  const transferable = await createVoucher();
+  const original = await data("vouchers/issue", { customerId, voucherId: transferable });
+  assert.equal((await data("vouchers")).find(v => v.id === transferable).canReassign, true);
+  assert.equal((await transfer(transferable, "staff")).status, 403);
+  assert.equal((await transfer(transferable, "admin", customerId)).status, 422);
+  const moves = await Promise.all([transfer(transferable), transfer(transferable)]);
+  assert.deepEqual(moves.map(r => r.status).sort(), [204, 409]);
+  const moved = (await data("customers/" + other + "/vouchers")).find(v => v.voucherId === transferable);
+  assert.equal(moved.expiresAt, original.expiresAt);
+  assert.notEqual(moved.code, original.code);
+  assert.equal((await api("vouchers/validate", { ...sale, voucherCode: original.code })).status, 409);
+  assert.equal((await api("vouchers/validate", { ...sale, customerId: other, voucherCode: moved.code })).status, 200);
+  const history = await pool.query("SELECT actor FROM audit_logs WHERE action='Reassigned voucher' AND target=$1",
+    [transferable + " from " + customerId + " to " + other]);
+  assert.deepEqual(history.rows, [{ actor }]);
   const wallet = await data("customers/" + customerId + "/vouchers");
   assert.deepEqual(wallet.map(v => v.status).sort(), ["expired","used","used"]);
   const manual = await data("points/add", { customerId, points: 4, reason: "Bonus" });
