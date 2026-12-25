@@ -18,7 +18,7 @@ export async function listVouchers() {
     ORDER BY name, id`)).rows;
 }
 
-export function updateVoucher(id: string, input: Omit<Parameters<typeof createVoucher>[0], "createdBy">, actor: string) {
+export function updateVoucher(id: string, input: Omit<VoucherInput, "createdBy">, actor: string) {
   const expiry = input.expiryDate ? new Date(input.expiryDate + "T23:59:59.999+07:00") : null;
   if (expiry && expiry.getTime() <= Date.now()) throw new ValidationError("Expiry date is in the past");
   return withTransaction(async client => {
@@ -47,19 +47,28 @@ export function deleteVoucher(id: string, actor: string) {
   });
 }
 
-export function createVoucher(input: {
+export async function createVoucher(input: VoucherInput, actor: string) {
+  return (await createVouchers(input, actor, 1))[0];
+}
+
+type VoucherInput = {
   name: string; amount: number; validityDays: number; expiryDate?: string; pointsCost?: number; createdBy?: string;
-}, actor: string) {
+};
+
+export function createVouchers(input: VoucherInput, actor: string, quantity: number) {
   const expiry = input.expiryDate ? new Date(input.expiryDate + "T23:59:59.999+07:00") : null;
   if (expiry && expiry.getTime() <= Date.now()) throw new ValidationError("Expiry date is in the past");
   return withTransaction(async client => {
     const { rows } = await client.query(
       `INSERT INTO vouchers(name, amount, validity_days, points_cost, created_by, fixed_expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${fields}`,
-      [input.name, input.amount, expiry ? null : input.validityDays, input.pointsCost, input.createdBy ?? actor, expiry]
+       SELECT $1,$2,$3,$4,$5,$6 FROM generate_series(1,$7::int) RETURNING ${fields}`,
+      [input.name, input.amount, expiry ? null : input.validityDays, input.pointsCost, input.createdBy ?? actor, expiry, quantity]
     );
-    await recordAudit(actor, "Created voucher", rows[0].id, client);
-    return rows[0];
+    await client.query(
+      `INSERT INTO audit_logs(actor, action, target)
+       SELECT $1, 'Created voucher', unnest($2::text[])`, [actor, rows.map(row => row.id)]
+    );
+    return rows;
   });
 }
 

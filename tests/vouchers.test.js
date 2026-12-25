@@ -74,6 +74,23 @@ test("gift, single-use checkout and points exchange", async t => {
   assert.equal((await remove(disposable, "staff")).status, 403);
   assert.equal((await remove(disposable)).status, 204);
   assert.equal((await remove(disposable)).status, 404);
+  function batch(quantity, role = "admin") {
+    return fetch(`http://127.0.0.1:${server.address().port}/api/vouchers/batch`, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + jwt.sign({ name: actor, role }, env.jwtSecret), "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Batch", amount: 12, pointsCost: 3, validityDays: 14, quantity })
+    });
+  }
+  assert.equal((await batch(2, "staff")).status, 403);
+  for (const n of [0, 1.5, 101]) assert.equal((await batch(n)).status, 422);
+  const copies = (await (await batch(3)).json()).data;
+  const ids = copies.map(v => v.id);
+  voucherIds.push(...ids);
+  assert.equal(new Set(ids).size, 3);
+  assert.ok(copies.every(v => v.amount === 12 && v.validityDays === 14 && v.pointsCost === 3));
+  const available = (await data("vouchers")).filter(v => ids.includes(v.id) && !v.issued && !v.customerId);
+  assert.equal(available.length, 3);
+  assert.equal((await pool.query("SELECT target FROM audit_logs WHERE actor=$1 AND target=ANY($2::text[])", [actor, ids])).rowCount, 3);
   const dated = { name: "Dated", amount: 10, expiryDate: "2099-05-15" };
   assert.equal((await api("vouchers", { ...dated, expiryDate: "2000-01-01" })).status, 422);
   const fixed = await data("vouchers", dated);
