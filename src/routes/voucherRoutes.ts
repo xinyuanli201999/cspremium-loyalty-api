@@ -24,6 +24,12 @@ router.get("/", async (_req, res) => {
 router.post("/", validateBody(template), async (req: AuthedRequest, res) => {
   res.status(201).json({ data: await service.createVoucher(req.body, req.user!.name) });
 });
+const batch = template.extend({ quantity: z.number().int().min(1).max(100) });
+router.post("/batch", validateBody(batch), async (req: AuthedRequest, res) => {
+  if (req.user?.role !== "admin") throw new ForbiddenError("Admin access required");
+  const rows = await service.createVouchers(req.body, req.user.name, req.body.quantity);
+  res.status(201).json({ data: rows });
+});
 router.put("/:id", validateBody(template.omit({ createdBy: true })), async (req: AuthedRequest, res) => {
   if (req.user?.role !== "admin") throw new ForbiddenError("Admin access required");
   const id = z.uuid().safeParse(req.params.id);
