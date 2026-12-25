@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireAuth, type AuthedRequest } from "../middleware/auth";
 import { validateBody } from "../middleware/validate";
 import { dollarAmount, voucherPurchaseSchema } from "../validators";
+import { ForbiddenError, ValidationError } from "../utils/errors";
 import * as service from "../services/voucherService";
 
 const router = Router();
@@ -22,6 +23,26 @@ router.get("/", async (_req, res) => {
 });
 router.post("/", validateBody(template), async (req: AuthedRequest, res) => {
   res.status(201).json({ data: await service.createVoucher(req.body, req.user!.name) });
+});
+router.put("/:id", validateBody(template.omit({ createdBy: true })), async (req: AuthedRequest, res) => {
+  if (req.user?.role !== "admin") throw new ForbiddenError("Admin access required");
+  const id = z.uuid().safeParse(req.params.id);
+  if (!id.success) throw new ValidationError("Invalid voucher ID");
+  res.json({ data: await service.updateVoucher(id.data, req.body, req.user.name) });
+});
+router.delete("/:id", async (req: AuthedRequest, res) => {
+  if (req.user?.role !== "admin") throw new ForbiddenError("Admin access required");
+  const id = z.uuid().safeParse(req.params.id);
+  if (!id.success) throw new ValidationError("Invalid voucher ID");
+  await service.deleteVoucher(id.data, req.user.name);
+  res.sendStatus(204);
+});
+const transfer = issue.extend({ fromCustomerId: z.uuid() });
+router.post("/reassign", validateBody(transfer), async (req: AuthedRequest, res) => {
+  if (req.user?.role !== "admin") throw new ForbiddenError("Admin access required");
+  const { voucherId, fromCustomerId, customerId } = req.body;
+  await service.reassignVoucher(voucherId, fromCustomerId, customerId, req.user.name);
+  res.sendStatus(204);
 });
 for (const action of ["issue", "exchange"]) {
   router.post("/" + action, validateBody(issue), async (req: AuthedRequest, res) => {

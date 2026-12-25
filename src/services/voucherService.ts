@@ -9,10 +9,42 @@ const fields = 'id, name, amount::float8, fixed_expires_at AS "fixedExpiresAt", 
 export async function listVouchers() {
   return (await pool.query(`SELECT ${fields}, vouchers.issued_at IS NOT NULL AS "issued",
     (c.used_at IS NOT NULL)::int AS "usedCount",
+    c.customer_id AS "customerId", c.expires_at AS "issuedExpiresAt",
+    (SELECT member_id FROM customers WHERE id = c.customer_id) AS "customerMemberId",
+    (c.exchange_id IS NULL AND c.used_at IS NULL AND c.expires_at > clock_timestamp()) AS "canReassign",
     (SELECT name FROM customers WHERE id = c.customer_id) AS "customerName"
     FROM vouchers
     LEFT JOIN customer_vouchers c ON c.voucher_id = vouchers.id
     ORDER BY name, id`)).rows;
+}
+
+export function updateVoucher(id: string, input: Omit<Parameters<typeof createVoucher>[0], "createdBy">, actor: string) {
+  const expiry = input.expiryDate ? new Date(input.expiryDate + "T23:59:59.999+07:00") : null;
+  if (expiry && expiry.getTime() <= Date.now()) throw new ValidationError("Expiry date is in the past");
+  return withTransaction(async client => {
+    const { rows } = await client.query(
+      `UPDATE vouchers SET name=$2, amount=$3, validity_days=$4, fixed_expires_at=$5, points_cost=$6
+       WHERE id=$1 AND issued_at IS NULL RETURNING ${fields}`,
+      [id, input.name, input.amount, expiry ? null : input.validityDays, expiry, input.pointsCost ?? null]
+    );
+    if (!rows.length) {
+      const existing = await client.query("SELECT id FROM vouchers WHERE id=$1", [id]);
+      if (!existing.rowCount) throw new NotFoundError("Voucher not found");
+      throw new ConflictError("Issued vouchers cannot be edited");
+    }
+    await recordAudit(actor, "Updated voucher", id, client);
+    return rows[0];
+  });
+}
+
+export function deleteVoucher(id: string, actor: string) {
+  return withTransaction(async client => {
+    const { rows } = await client.query("SELECT issued_at FROM vouchers WHERE id=$1 FOR UPDATE", [id]);
+    if (!rows.length) throw new NotFoundError("Voucher not found");
+    if (rows[0].issued_at) throw new ConflictError("Issued vouchers cannot be deleted");
+    await client.query("DELETE FROM vouchers WHERE id=$1", [id]);
+    await recordAudit(actor, "Deleted voucher", id, client);
+  });
 }
 
 export function createVoucher(input: {
@@ -87,6 +119,23 @@ export function issueVoucher(customerId: string, voucherId: string, exchange: bo
     await recordAudit(actor, exchange ? "Exchanged points for voucher" : "Gifted voucher",
       customerId + " · " + voucherId, client);
     return rows[0];
+  });
+}
+
+export function reassignVoucher(voucherId: string, from: string, to: string, actor: string) {
+  if (from.toLowerCase() === to.toLowerCase()) throw new ValidationError("Select a different customer");
+  return withTransaction(async client => {
+    const customer = await client.query("SELECT status FROM customers WHERE id=$1 FOR UPDATE", [to]);
+    if (!customer.rowCount) throw new NotFoundError("Customer not found");
+    if (customer.rows[0].status !== "active") throw new ValidationError("Inactive customer");
+
+    const moved = await client.query(
+      `UPDATE customer_vouchers SET customer_id=$3, code=gen_random_uuid()
+       WHERE voucher_id=$1 AND customer_id=$2 AND exchange_id IS NULL
+         AND used_at IS NULL AND expires_at > clock_timestamp()`, [voucherId, from, to]
+    );
+    if (!moved.rowCount) throw new ConflictError("Voucher is no longer eligible for reassignment");
+    await recordAudit(actor, "Reassigned voucher", voucherId + " from " + from + " to " + to, client);
   });
 }
 
